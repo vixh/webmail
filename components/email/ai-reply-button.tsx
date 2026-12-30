@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ChevronLeft, ChevronRight, Loader2, Sparkles, X } from "@/components/icons";
 import { useConfig } from "@/hooks/use-config";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
+import { DRAFT_STREAM, DraftStreamError, readDraftResponse, type DraftStage } from "@/lib/ai/progress";
 import { apiFetch } from "@/lib/browser-navigation";
 import { getActiveAccountSlotHeaders } from "@/lib/auth/active-account-slot";
 
@@ -37,6 +38,45 @@ export function AiReplyButton(props: Props) {
   return <ReplySession key={props.emailId} {...props} />;
 }
 
+// Approximate time from each milestone, based on reception timings. No
+// percent complete: knowledge lookups and a second pass are conditional.
+const estimates: Record<DraftStage, [number, number]> = {
+  context: [10, 60], queue: [20, 100], extract: [10, 60], availability: [10, 45],
+  knowledge: [15, 60], price: [10, 45], write: [5, 35], check: [1, 5], revise: [5, 35],
+};
+
+interface Progress {
+  stage: DraftStage;
+  started: number;
+  since: number;
+}
+
+function DraftProgress({ stage, started, since }: Progress) {
+  const t = useTranslations();
+  const [now, setNow] = useState(started);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const elapsed = Math.max(0, Math.floor((now - started) / 1000));
+  const spent = Math.max(0, Math.floor((now - since) / 5000)) * 5;
+  const [min, max] = estimates[stage];
+  const clock = [Math.floor(elapsed / 60), elapsed % 60].map(n => String(n).padStart(2, "0")).join(":");
+  return (
+    <div className="mb-3 flex w-full items-start gap-3 rounded-lg bg-muted px-3 py-2.5 text-sm">
+      <Loader2 className="mt-0.5 size-4 shrink-0 text-primary motion-safe:animate-spin" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p role="status" className="font-medium">{t("ai_reply.stage_" + stage)}</p>
+        <p className="mt-0.5 text-muted-foreground">
+          {spent >= max || elapsed >= 100 ? t("ai_reply.longer")
+            : t("ai_reply.remaining", { low: Math.max(1, min - spent), high: max - spent })}
+        </p>
+      </div>
+      <span role="timer" aria-label={t("ai_reply.elapsed")} className="shrink-0 font-medium tabular-nums" dir="ltr">{clock}</span>
+    </div>
+  );
+}
+
 // The modal keeps its work only while this message is selected. No browser storage.
 function ReplySession({ emailId, subject, onUse, showLabel = true }: Props) {
   const t = useTranslations();
@@ -46,7 +86,8 @@ function ReplySession({ emailId, subject, onUse, showLabel = true }: Props) {
   const [versions, setVersions] = useState<(DraftAnswer & { text: string; edit: string })[]>([]);
   const [index, setIndex] = useState(0);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const loading = !!progress;
   const request = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const version = versions[index];
@@ -57,7 +98,7 @@ function ReplySession({ emailId, subject, onUse, showLabel = true }: Props) {
   function close() {
     request.current?.abort();
     request.current = null;
-    setLoading(false);
+    setProgress(null);
     setOpen(false);
   }
 
@@ -69,16 +110,19 @@ function ReplySession({ emailId, subject, onUse, showLabel = true }: Props) {
     if (request.current || !canRun) return;
     const controller = new AbortController();
     request.current = controller;
-    setLoading(true);
+    const started = Date.now();
+    setProgress({ stage: "context", started, since: started });
     setError("");
     try {
       const res = await apiFetch("/api/ai/draft", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...getActiveAccountSlotHeaders() },
+        headers: { Accept: DRAFT_STREAM, "Content-Type": "application/json", ...getActiveAccountSlotHeaders() },
         body: JSON.stringify({ emailId, instruction: edit || undefined, previousDraft: text || undefined }),
         signal: controller.signal,
       });
-      const body: DraftAnswer | null = res.ok ? await res.json() : null;
+      const body = res.ok ? await readDraftResponse(res, stage => {
+        if (request.current === controller) setProgress({ stage, started, since: Date.now() });
+      }) as DraftAnswer : null;
       if (controller.signal.aborted) return;
       if (!body || typeof body.draft !== "string" || typeof body.ok !== "boolean" || !Array.isArray(body.checks)) {
         setError(t("ai_reply." + (ERROR_KEYS[res.status] ?? "err_generic")));
@@ -93,12 +137,13 @@ function ReplySession({ emailId, subject, onUse, showLabel = true }: Props) {
       setVersions([...versions, { ...body, draft, text: draft, edit }]);
       setIndex(versions.length);
       setInstruction("");
-    } catch {
-      if (!controller.signal.aborted) setError(t("ai_reply.err_generic"));
+    } catch (reason) {
+      const key = reason instanceof DraftStreamError ? ERROR_KEYS[reason.status] : null;
+      if (!controller.signal.aborted) setError(t("ai_reply." + (key ?? "err_generic")));
     } finally {
       if (request.current === controller) {
         request.current = null;
-        setLoading(false);
+        setProgress(null);
       }
     }
   }
@@ -191,10 +236,11 @@ function ReplySession({ emailId, subject, onUse, showLabel = true }: Props) {
               {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
             </div>
             <footer className="flex flex-wrap justify-end gap-2 border-t border-border p-4 sm:px-6">
+              {progress && <DraftProgress {...progress} />}
               {!version && <Button type="button" variant="ghost" onClick={close}>{t("ai_reply.close")}</Button>}
               <Button type="button" variant={version ? "outline" : "default"} disabled={!canRun}
                 onClick={() => void run()} className="gap-2">
-                {loading ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <Sparkles className="size-4" />}
+                {!loading && <Sparkles className="size-4" />}
                 <span aria-live="polite">{t(loading ? "ai_reply.loading" : version ? "ai_reply.revise" : "ai_reply.generate")}</span>
               </Button>
               {version && <Button type="button" disabled={loading || !text || text.includes("[[") || text.includes("]]")}

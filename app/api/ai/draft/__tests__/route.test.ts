@@ -138,3 +138,15 @@ describe('POST /api/ai/draft', () => {
     expect(res.status).toBe(504);
   });
 });
+
+it('returns only projected, checked data and maps errors on the streaming path', async () => {
+  const get = () => POST(req({ emailId:'M1' }, { accept: 'application/x-ndjson' }));
+  const normal = await (await POST(req({ emailId:'M1' }))).json();
+  const response = await get();
+  expect(response.headers.get('x-accel-buffering')).toBe('no');
+  expect(JSON.parse(await response.text())).toEqual({result:normal});
+  agentResult = new AgentError('sensitive', true);
+  expect(JSON.parse(await (await get()).text())).toEqual({error:504});
+  agentResult = { draft:'unverified', checks:42 };
+  expect(JSON.parse(await (await get()).text())).toEqual({error:502});
+});

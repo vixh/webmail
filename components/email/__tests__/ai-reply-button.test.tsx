@@ -143,3 +143,28 @@ describe('AiReplyButton', () => {
     expect(onUse).not.toHaveBeenCalled();
   });
 });
+
+it('shows live milestones and elapsed time, stops on completion and never auto-inserts', async () => {
+  const onUse = vi.fn();
+  let send!: (v: unknown) => void;
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({
+    start(c) { send = v => c.enqueue(new TextEncoder().encode(JSON.stringify(v) + '\n')); },
+  }), { headers: { 'Content-Type': 'application/x-ndjson' } })));
+  vi.useFakeTimers();
+  try {
+    render(<AiReplyButton emailId="M1" onUse={onUse} />);
+    await click();
+    expect(screen.getByText('ai_reply.stage_context')).toBeVisible();
+    await act(async () => send({stage:'extract'}));
+    expect(screen.getByText('ai_reply.stage_extract')).toBeVisible();
+    await act(async () => send({stage:'revise'}));
+    expect(screen.getByText('ai_reply.stage_revise')).toBeVisible();
+    act(() => vi.advanceTimersByTime(37000));
+    expect(screen.getByRole('timer')).toHaveTextContent('00:37');
+    expect(screen.getByText('ai_reply.longer')).toBeVisible();
+    await act(async () => send({result:OK}));
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.getByLabelText('ai_reply.draft')).toHaveValue(OK.draft.split('[[')[0].trim());
+    expect(onUse).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});

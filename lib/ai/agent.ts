@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { readDraftResponse, type DraftStage } from './progress';
 import { readFileSync } from 'node:fs';
 
 // Client for the hotel AI agent (mailai) on the model server. Every request is
@@ -50,9 +51,11 @@ export async function askAgent(
     now?: () => number;
     nonce?: () => string;
     timeoutMs?: number;
+    progress?: (stage: DraftStage) => void;
   } = {},
 ): Promise<Record<string, unknown>> {
-  const body = JSON.stringify(payload);
+  const progress = path === '/v1/draft' ? opts.progress : undefined;
+  const body = JSON.stringify(progress ? { ...payload, progress: true } : payload);
   const ts = Math.floor((opts.now ?? Date.now)() / 1000);
   const nonce = (opts.nonce ?? (() => randomBytes(16).toString('hex')))();
   const controller = new AbortController();
@@ -70,7 +73,7 @@ export async function askAgent(
       signal: controller.signal,
     });
     if (!res.ok) throw new AgentError(`agent ${res.status}`);
-    const data: unknown = await res.json();
+    const data: unknown = progress ? await readDraftResponse(res, progress) : await res.json();
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new AgentError('agent: bad answer');
     return data as Record<string, unknown>;
   } catch (error) {

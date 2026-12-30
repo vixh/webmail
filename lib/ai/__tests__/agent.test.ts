@@ -72,3 +72,31 @@ describe('askAgent', () => {
     expect(err.timeout).toBe(true);
   });
 });
+
+describe('draft progress', () => {
+  const cfg = { url: 'http://agent', key: KEY };
+  const headers = { 'Content-Type': 'application/x-ndjson' };
+  it('signs the stream request, ignores extra fields, and decodes split UTF-8', async () => {
+    const progress = vi.fn();
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toEqual({ progress: true });
+      const data = new TextEncoder().encode('{"stage":"check","raw":"secret"}\n{"result":{"draft":"Čau"}}\n');
+      return new Response(new ReadableStream({
+        start(c) { for (const byte of data) c.enqueue(Uint8Array.of(byte)); c.close(); },
+      }), { headers });
+    });
+    const data = await askAgent(cfg, '/v1/draft', {}, { fetchFn: fetchFn as typeof fetch, progress });
+    expect(progress.mock.calls).toEqual([['check']]);
+    expect(data).toEqual({ draft: 'Čau' });
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+  it('rejects unknown stages and incomplete streams without another request', async () => {
+    for (const text of ['{"stage":"private text"}\n','{"stage":"check"}\n{"result":']) {
+      const fetchFn = vi.fn(async () => new Response(text, { headers }));
+      const progress = vi.fn();
+      await expect(askAgent(cfg, '/v1/draft', {}, { fetchFn, progress })).rejects.toThrow(AgentError);
+      expect(progress).not.toHaveBeenCalledWith('private text');
+      expect(fetchFn).toHaveBeenCalledOnce();
+    }
+  });
+});

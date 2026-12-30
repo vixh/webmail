@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { DRAFT_STREAM, type DraftStage } from '@/lib/ai/progress';
 import { logger } from '@/lib/logger';
 import { AgentError, askAgent, loadAgentConfig } from '@/lib/ai/agent';
 import { loadMailContext, MailNotFoundError } from '@/lib/ai/jmap-context';
@@ -49,7 +50,7 @@ export async function POST(request: NextRequest) {
   const agent = loadAgentConfig();
   if (!agent) return aiFail(503, 'AI agent is not configured');
 
-  let context;
+  let context: Awaited<ReturnType<typeof loadMailContext>>;
   try {
     const jmap = await openJmap(creds);
     context = await loadMailContext({ ...jmap, username: creds.username }, emailId);
@@ -59,36 +60,64 @@ export async function POST(request: NextRequest) {
     return aiFail(502, 'Could not load the mail');
   }
 
-  let data: Record<string, unknown>;
-  try {
-    // The account scopes what the agent stores, so a later review can only
-    // match drafts made for this mailbox.
-    data = await askAgent(agent, '/v1/draft', { context, account: creds.username, instruction, previousDraft });
-  } catch (error) {
-    const timeout = error instanceof AgentError && error.timeout;
-    logger.warn('AI draft: agent failed', { error: error instanceof Error ? error.message : 'unknown' });
-    return timeout ? aiFail(504, 'AI agent timed out') : aiFail(502, 'AI agent unavailable');
-  }
+  const generate = async (progress?: (stage: DraftStage) => void) => {
+    let data: Record<string, unknown>;
+    try {
+      // The account scopes what the agent stores, so a later review can only
+      // match drafts made for this mailbox.
+      data = await askAgent(agent, '/v1/draft', { context, account: creds.username, instruction, previousDraft }, { progress });
+    } catch (error) {
+      const timeout = error instanceof AgentError && error.timeout;
+      logger.warn('AI draft: agent failed', { error: error instanceof Error ? error.message : 'unknown' });
+      return timeout ? aiFail(504, 'AI agent timed out') : aiFail(502, 'AI agent unavailable');
+    }
 
-  const checks = readChecks(data.checks);
-  if (typeof data.draft !== 'string' || !checks) {
-    logger.warn('AI draft: malformed agent answer');
-    return aiFail(502, 'AI agent unavailable');
-  }
-  const plan = isObj(data.plan) ? data.plan : {};
-  const facts = isObj(data.facts) ? data.facts : {};
-  return NextResponse.json({
-    draft: data.draft,
-    // A failed check always wins over what the agent says about itself.
-    ok: data.ok === true && !checks.some((c) => c.level === 'fail'),
-    checks,
-    status: typeof plan.status === 'string' ? plan.status : 'none',
-    ask: strings(plan.ask),
-    todo: strings(plan.todo),
-    lang: typeof facts.lang === 'string' ? facts.lang : null,
-    req: isObj(facts.req) ? facts.req : null,
-    avail: isObj(facts.avail) ? facts.avail : null,
-    warn: strings(facts.warn),
-    context: { guest: context.guest, thread: context.thread.length, history: context.history.length, dropped: context.dropped },
-  }, { headers: NO_STORE });
+    const checks = readChecks(data.checks);
+    if (typeof data.draft !== 'string' || !checks) {
+      logger.warn('AI draft: malformed agent answer');
+      return aiFail(502, 'AI agent unavailable');
+    }
+    const plan = isObj(data.plan) ? data.plan : {};
+    const facts = isObj(data.facts) ? data.facts : {};
+    return NextResponse.json({
+      draft: data.draft,
+      // A failed check always wins over what the agent says about itself.
+      ok: data.ok === true && !checks.some((c) => c.level === 'fail'),
+      checks,
+      status: typeof plan.status === 'string' ? plan.status : 'none',
+      ask: strings(plan.ask),
+      todo: strings(plan.todo),
+      lang: typeof facts.lang === 'string' ? facts.lang : null,
+      req: isObj(facts.req) ? facts.req : null,
+      avail: isObj(facts.avail) ? facts.avail : null,
+      warn: strings(facts.warn),
+      context: { guest: context.guest, thread: context.thread.length, history: context.history.length, dropped: context.dropped },
+    }, { headers: NO_STORE });
+  };
+
+  if (request.headers.get('accept') !== DRAFT_STREAM) return generate();
+
+  // Relay only whitelisted milestones. Apply exactly the JSON path's checks
+  // and field selection before releasing the single final result.
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const encoder = new TextEncoder();
+      function send(event: unknown) {
+        if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+      }
+      try {
+        const response = await generate(stage => send({ stage }));
+        send(response.ok ? { result: await response.json() } : { error: response.status });
+      } catch {
+        send({ error: 502 });
+      } finally {
+        if (!cancelled) controller.close();
+      }
+    },
+    cancel() { cancelled = true; },
+  });
+  return new Response(stream, {
+    headers: { 'Content-Type': DRAFT_STREAM, 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' },
+  });
 }
