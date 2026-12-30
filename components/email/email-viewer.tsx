@@ -3784,7 +3784,7 @@ export function EmailViewer({
         </Button>
         {aiReplyEnabled && email && (currentMailboxRole === 'sent'
           ? (email.inReplyTo?.length ? <AiReviewButton emailId={email.id} showLabel={showToolbarLabels} /> : null)
-          : onReply && <AiReplyButton emailId={email.id} onUse={(draft) => onReply(draft)} showLabel={showToolbarLabels} />)}
+          : onReply && <AiReplyButton key={activeAccountId} emailId={email.id} subject={email.subject} onUse={(draft) => onReply(draft)} showLabel={showToolbarLabels} />)}
         </>)}
         <PluginSlot name="toolbar-actions" />
         {/* Phones get these in the More panel. */}

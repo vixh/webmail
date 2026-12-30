@@ -23,13 +23,53 @@ const OK = {
   ask: [], todo: ['цена: укажите сами'], warn: [],
 };
 
-async function click() {
+async function openDialog() {
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: /ai_reply\.button/ }));
   });
 }
 
+async function click() {
+  await openDialog();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'ai_reply.generate' })); });
+}
+
 describe('AiReplyButton', () => {
+  it('opens before generation, uses the edited version, and allows going back', async () => {
+    const onUse = vi.fn();
+    answers.push({status:200,body:{...OK,todo:['уточните цену']}}, {status:200,body:{...OK,draft:'Short reply'}});
+    render(<AiReplyButton emailId="M1" onUse={onUse} />);
+    await openDialog();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(calls).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText('ai_reply.instructions'), {target:{value:'Будь вежливым'}});
+    await act(async () => { fireEvent.click(screen.getByText('ai_reply.generate')); });
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({emailId:'M1', instruction:'Будь вежливым'});
+    expect(screen.getByText('уточните цену')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('ai_reply.draft'), {target:{value:'Manual edit'}});
+    fireEvent.change(screen.getByLabelText('ai_reply.changes'), {target:{value:'Сократи'}});
+    await act(async () => { fireEvent.click(screen.getByText('ai_reply.revise')); });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({emailId:'M1',instruction:'Сократи', previousDraft:'Manual edit'});
+    expect(screen.getByLabelText('ai_reply.draft')).toHaveValue('Short reply');
+    fireEvent.click(screen.getByLabelText('ai_reply.previous'));
+    expect(screen.getByLabelText('ai_reply.draft')).toHaveValue('Manual edit');
+    expect(onUse).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('ai_reply.insert'));
+    expect(onUse).toHaveBeenCalledWith('Manual edit');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps the previous draft and instructions if a revision times out', async () => {
+    answers.push({status:200,body:OK},{status:504,body:{}});
+    render(<AiReplyButton emailId="M1" onUse={vi.fn()} />);
+    await click();
+    fireEvent.change(screen.getByLabelText('ai_reply.changes'), {target:{value:'Shorter'}});
+    await act(async () => { fireEvent.click(screen.getByText('ai_reply.revise')); });
+    expect(screen.getByText('ai_reply.err_timeout')).toBeTruthy();
+    expect(screen.getByLabelText('ai_reply.draft')).toHaveValue(OK.draft.split('[[')[0].trim());
+    expect(screen.getByLabelText('ai_reply.changes')).toHaveValue('Shorter');
+  });
+
   it('asks for a draft of this mail and puts a checked draft into the reply editor', async () => {
     answers.push({ status: 200, body: OK });
     const onUse = vi.fn();
@@ -39,8 +79,10 @@ describe('AiReplyButton', () => {
     expect(calls[0].url).toBe('/api/ai/draft');
     expect(calls[0].init.method).toBe('POST');
     expect(JSON.parse(calls[0].init.body as string)).toEqual({ emailId: 'M1' });
-    expect(onUse).toHaveBeenCalledWith(OK.draft);
-    expect(screen.getByText('есть места [[…]], которые нужно дописать')).toBeTruthy();
+    expect(onUse).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('ai_reply.insert'));
+    expect(onUse).toHaveBeenCalledWith(OK.draft.split('[[')[0].trim());
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('keeps a draft that failed the checks out of the editor until asked', async () => {
@@ -51,7 +93,7 @@ describe('AiReplyButton', () => {
     expect(onUse).not.toHaveBeenCalled();
     expect(screen.getByText('в ответе есть цена')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'ai_reply.use_anyway' }));
-    expect(onUse).toHaveBeenCalledWith(OK.draft);
+    expect(onUse).toHaveBeenCalledWith(OK.draft.split('[[')[0].trim());
   });
 
   it('sends one request however often it is clicked while waiting', async () => {
@@ -59,7 +101,7 @@ describe('AiReplyButton', () => {
     answers.push(new Promise<Answer>((r) => { release = r; }));
     render(<AiReplyButton emailId="M1" onUse={vi.fn()} />);
     await click();
-    await click();
+    expect(screen.getByText('ai_reply.loading').closest('button')).toBeDisabled();
     expect(calls).toHaveLength(1);
     await act(async () => release({ status: 200, body: OK }));
   });
@@ -83,6 +125,8 @@ describe('AiReplyButton', () => {
     const { rerender } = render(<AiReplyButton emailId="M1" onUse={onUse} />);
     await click();
     rerender(<AiReplyButton emailId="M2" onUse={onUse} />);
+    expect(calls[0].init.signal?.aborted).toBe(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
     await act(async () => release({ status: 200, body: OK }));
     expect(onUse).not.toHaveBeenCalled();
   });

@@ -22,7 +22,7 @@ export function aiFail(status: number, error: string, headers: Record<string, st
 }
 
 async function readAiBody(
-  request: NextRequest,
+  request: NextRequest, maxBody = MAX_BODY,
 ): Promise<{ creds: StalwartCredentials; body: Record<string, unknown> } | NextResponse> {
   if (!aiReplyEnabled()) return aiFail(404, 'Not found');
 
@@ -33,7 +33,7 @@ async function readAiBody(
   if (!creds) return aiFail(401, 'Not authenticated');
 
   const raw = await request.text();
-  if (raw.length > MAX_BODY) return aiFail(413, 'Request too large');
+  if (raw.length > maxBody) return aiFail(413, 'Request too large');
   let body: unknown;
   try {
     body = JSON.parse(raw);
@@ -53,13 +53,13 @@ function budget(creds: StalwartCredentials): NextResponse | null {
 
 /** Front door for routes about one mail: { emailId }. */
 export async function readAiRequest(
-  request: NextRequest,
-): Promise<{ creds: StalwartCredentials; emailId: string } | NextResponse> {
-  const input = await readAiBody(request);
+  request: NextRequest, maxBody = MAX_BODY,
+): Promise<{ creds: StalwartCredentials; emailId: string; body: Record<string, unknown> } | NextResponse> {
+  const input = await readAiBody(request, maxBody);
   if (input instanceof NextResponse) return input;
   const emailId = input.body.emailId;
   if (typeof emailId !== 'string' || !JMAP_ID.test(emailId)) return aiFail(400, 'Invalid emailId');
-  return budget(input.creds) ?? { creds: input.creds, emailId };
+  return budget(input.creds) ?? { ...input, emailId };
 }
 
 /** Front door for routes about a stored review: { reviewId }. */

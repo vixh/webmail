@@ -4,7 +4,7 @@ import { AgentError, askAgent, loadAgentConfig } from '@/lib/ai/agent';
 import { loadMailContext, MailNotFoundError } from '@/lib/ai/jmap-context';
 import { aiFail, NO_STORE, openJmap, readAiRequest } from '@/lib/ai/request';
 
-// POST /api/ai/draft { emailId }
+// POST /api/ai/draft { emailId, instruction?, previousDraft? }
 //
 // Loads the mail context as the signed-in user and asks the hotel AI agent for
 // a reply draft. The agent extracts the request, checks availability
@@ -36,9 +36,15 @@ function readChecks(v: unknown): Check[] | null {
 }
 
 export async function POST(request: NextRequest) {
-  const input = await readAiRequest(request);
+  const input = await readAiRequest(request, 12_288);
   if (input instanceof NextResponse) return input;
-  const { creds, emailId } = input;
+  const { creds, emailId, body: { instruction, previousDraft } } = input;
+  if (instruction !== undefined && (typeof instruction !== 'string' || !instruction.trim() || instruction.length > 800)) {
+    return aiFail(400, 'Invalid instruction');
+  }
+  if (previousDraft !== undefined && (!instruction || typeof previousDraft !== 'string' || !previousDraft.trim() || previousDraft.length > 4000)) {
+    return aiFail(400, 'Invalid previous draft');
+  }
 
   const agent = loadAgentConfig();
   if (!agent) return aiFail(503, 'AI agent is not configured');
@@ -57,7 +63,7 @@ export async function POST(request: NextRequest) {
   try {
     // The account scopes what the agent stores, so a later review can only
     // match drafts made for this mailbox.
-    data = await askAgent(agent, '/v1/draft', { context, account: creds.username });
+    data = await askAgent(agent, '/v1/draft', { context, account: creds.username, instruction, previousDraft });
   } catch (error) {
     const timeout = error instanceof AgentError && error.timeout;
     logger.warn('AI draft: agent failed', { error: error instanceof Error ? error.message : 'unknown' });

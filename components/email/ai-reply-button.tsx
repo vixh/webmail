@@ -1,187 +1,199 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
-import { Loader2, Sparkles, X } from "@/components/icons";
+import { ChevronLeft, ChevronRight, Loader2, Sparkles, X } from "@/components/icons";
 import { useConfig } from "@/hooks/use-config";
+import { useFocusTrap } from "@/hooks/use-focus-trap";
 import { apiFetch } from "@/lib/browser-navigation";
 import { getActiveAccountSlotHeaders } from "@/lib/auth/active-account-slot";
-import { cn } from "@/lib/utils";
-
-// "Prepare reply" for the hotel AI agent. It asks /api/ai/draft for a draft
-// of the open mail and opens the normal reply editor with it - nothing is ever
-// sent from here. A draft that failed the agent's checks is not put into the
-// editor on its own: the person sees why and may still take it. Any failure
-// stays inside this button; the mail view keeps working.
-
-interface Check {
-  code: string;
-  level: "fail" | "warn";
-  msg: string;
-}
 
 interface DraftAnswer {
   draft: string;
   ok: boolean;
-  checks: Check[];
+  checks: { code: string; level: "fail" | "warn"; msg: string }[];
   warn?: string[];
+  todo?: string[];
 }
 
-type State =
-  | { kind: "idle" }
-  | { kind: "loading" }
-  | { kind: "done"; answer: DraftAnswer; used: boolean }
-  | { kind: "error"; key: string };
+interface Props {
+  emailId: string;
+  subject?: string | null;
+  onUse: (draft: string) => void;
+  showLabel?: boolean;
+}
 
 const ERROR_KEYS: Record<number, string> = {
-  404: "err_not_found",
-  429: "err_busy",
-  503: "err_not_configured",
-  504: "err_timeout",
+  404: "err_not_found", 429: "err_busy", 503: "err_not_configured", 504: "err_timeout",
 };
 
-function isAnswer(v: unknown): v is DraftAnswer {
-  if (!v || typeof v !== "object") return false;
-  const a = v as Record<string, unknown>;
-  return typeof a.draft === "string" && typeof a.ok === "boolean" && Array.isArray(a.checks);
-}
-
-/** Whether the server has the AI reply on and its agent configured. */
 export function useAiReplyEnabled(): boolean {
   return useConfig().aiReplyEnabled === true;
 }
 
-export function AiReplyButton({
-  emailId,
-  onUse,
-  showLabel = true,
-}: {
-  emailId: string;
-  onUse: (draft: string) => void;
-  showLabel?: boolean;
-}) {
+export function AiReplyButton(props: Props) {
+  return <ReplySession key={props.emailId} {...props} />;
+}
+
+// The modal keeps its work only while this message is selected. No browser storage.
+function ReplySession({ emailId, subject, onUse, showLabel = true }: Props) {
   const t = useTranslations();
-  const [state, setState] = useState<State>({ kind: "idle" });
-  const busy = useRef(false);
-  const current = useRef(emailId);
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [versions, setVersions] = useState<(DraftAnswer & { text: string; edit: string })[]>([]);
+  const [index, setIndex] = useState(0);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const version = versions[index];
+  const text = version?.text.trim() ?? "";
+  const edit = instruction.trim();
+  const canRun = !loading && (!version || (!!edit && !!text && text.length <= 4000));
 
-  useEffect(() => {
-    current.current = emailId;
-    busy.current = false;
-    setState({ kind: "idle" });
-  }, [emailId]);
+  function close() {
+    request.current?.abort();
+    request.current = null;
+    setLoading(false);
+    setOpen(false);
+  }
 
-  const run = async () => {
-    if (busy.current) return;
-    busy.current = true;
-    const forId = emailId;
-    setState({ kind: "loading" });
-    let next: State;
+  const dialog = useFocusTrap({ isActive: open, onEscape: close });
+  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => { if (open) input.current?.focus(); }, [open]);
+
+  async function run() {
+    if (request.current || !canRun) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError("");
     try {
       const res = await apiFetch("/api/ai/draft", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getActiveAccountSlotHeaders() },
-        body: JSON.stringify({ emailId: forId }),
+        body: JSON.stringify({ emailId, instruction: edit || undefined, previousDraft: text || undefined }),
+        signal: controller.signal,
       });
-      const body: unknown = res.ok ? await res.json() : null;
-      if (!res.ok || !isAnswer(body)) {
-        next = { kind: "error", key: ERROR_KEYS[res.status] ?? "err_generic" };
-      } else {
-        const usable = body.ok && body.draft.trim() !== "";
-        next = { kind: "done", answer: body, used: usable };
-        if (current.current === forId && usable) onUse(body.draft);
+      const body: DraftAnswer | null = res.ok ? await res.json() : null;
+      if (controller.signal.aborted) return;
+      if (!body || typeof body.draft !== "string" || typeof body.ok !== "boolean" || !Array.isArray(body.checks)) {
+        setError(t("ai_reply." + (ERROR_KEYS[res.status] ?? "err_generic")));
+        return;
       }
+      // Staff tasks are shown separately and never prefilled into guest mail.
+      const draft = body.draft.replace(/\[\[[\s\S]*?\]\]/g, "").replace(/\n{3,}/g, "\n\n").trim();
+      if (!draft) {
+        setError(body.checks.map((c) => c.msg).join(" ") || t("ai_reply.err_generic"));
+        return;
+      }
+      setVersions([...versions, { ...body, draft, text: draft, edit }]);
+      setIndex(versions.length);
+      setInstruction("");
     } catch {
-      next = { kind: "error", key: "err_generic" };
+      if (!controller.signal.aborted) setError(t("ai_reply.err_generic"));
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+      }
     }
-    if (current.current !== forId) return;
-    busy.current = false;
-    setState(next);
-  };
+  }
 
-  const close = () => setState({ kind: "idle" });
-  const loading = state.kind === "loading";
-
-  const fails = state.kind === "done" ? state.answer.checks.filter((c) => c.level === "fail") : [];
-  const notes = state.kind === "done"
-    ? [...state.answer.checks.filter((c) => c.level === "warn").map((c) => c.msg), ...(state.answer.warn ?? [])]
-    : [];
-  const showPanel = state.kind === "error" || (state.kind === "done" && (fails.length > 0 || notes.length > 0 || !state.used));
+  const notes = version ? [
+    ...version.checks.filter((c) => c.code !== "todo" || !version.todo?.length).map((c) => c.msg),
+    ...(version.warn ?? []), ...(version.todo ?? []),
+  ] : [];
+  const field = "w-full rounded-md border border-input bg-background px-3 py-2.5 text-base sm:text-sm leading-relaxed placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
-    <div className="relative">
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => void run()}
-        aria-busy={loading}
-        className="flex flex-row h-8 gap-1.5 py-0"
-        title={t("ai_reply.button_title")}
-        aria-label={t("ai_reply.button")}
-      >
-        {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-        {showLabel && (
-          <span className="hidden sm:inline text-sm">{loading ? t("ai_reply.loading") : t("ai_reply.button")}</span>
-        )}
+    <>
+      <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(true)}
+        className="flex flex-row h-8 gap-1.5 py-0" title={t("ai_reply.button_title")}
+        aria-label={t("ai_reply.button")} aria-haspopup="dialog">
+        <Sparkles className="w-4 h-4" />
+        {showLabel && <span className="hidden sm:inline text-sm">{t("ai_reply.button")}</span>}
       </Button>
-
-      {showPanel && (
-        <div
-          role="status"
-          className={cn(
-            "absolute end-0 top-full mt-1 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-lg border bg-popover p-3 text-sm shadow-lg",
-            fails.length > 0 || state.kind === "error" ? "border-destructive/50" : "border-border",
-          )}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <p className="font-medium">
-              {state.kind === "error"
-                ? t(`ai_reply.${state.key}`)
-                : fails.length > 0
-                  ? t("ai_reply.failed_title")
-                  : t("ai_reply.warnings_title")}
-            </p>
-            <button
-              type="button"
-              onClick={close}
-              className="text-muted-foreground hover:text-foreground"
-              aria-label={t("ai_reply.close")}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          {state.kind === "done" && (
-            <>
-              {fails.length > 0 && (
-                <ul className="mt-2 space-y-1 text-destructive">
-                  {fails.map((c) => <li key={c.code}>{c.msg}</li>)}
-                </ul>
-              )}
-              {notes.length > 0 && (
-                <ul className="mt-2 space-y-1 text-muted-foreground">
-                  {notes.map((m, i) => <li key={i}>{m}</li>)}
-                </ul>
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">{t("ai_reply.todo_hint")}</p>
-              {!state.used && state.answer.draft.trim() !== "" && (
-                <div className="mt-3 flex justify-end">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      onUse(state.answer.draft);
-                      setState({ ...state, used: true });
-                    }}
-                  >
-                    {t("ai_reply.use_anyway")}
-                  </Button>
+      {open && createPortal(
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-2 sm:p-5"
+          onKeyDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+          <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={id}
+            className="flex max-h-[94dvh] w-full max-w-2xl flex-col rounded-xl bg-background text-foreground shadow-xl">
+            <header className="flex items-start gap-3 px-4 pt-4 sm:px-6 sm:pt-5">
+              <div className="min-w-0 flex-1">
+                <h2 id={id} className="flex items-center gap-2 text-xl font-semibold">
+                  <Sparkles aria-hidden="true" className="size-5 text-primary" />{t("ai_reply.button")}
+                </h2>
+                {subject && <p className="mt-1 truncate text-sm text-muted-foreground" title={subject}>{subject}</p>}
+              </div>
+              <Button type="button" size="icon" variant="ghost" onClick={close} aria-label={t("ai_reply.close")}><X className="size-5" /></Button>
+            </header>
+            <div className="min-h-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+              {version && (
+                <div className="mb-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold" htmlFor={id + "-draft"}>{t("ai_reply.draft")}</label>
+                    {versions.length > 1 && <div className="flex items-center gap-1 text-sm tabular-nums">
+                      <Button type="button" variant="ghost" size="icon" disabled={loading || !index}
+                        aria-label={t("ai_reply.previous")} onClick={() => { setIndex(index - 1); setError(""); }}>
+                        <ChevronLeft className="size-4 rtl:rotate-180" />
+                      </Button>
+                      <span aria-live="polite">{index + 1} / {versions.length}</span>
+                      <Button type="button" variant="ghost" size="icon" disabled={loading || index === versions.length - 1}
+                        aria-label={t("ai_reply.next")} onClick={() => { setIndex(index + 1); setError(""); }}>
+                        <ChevronRight className="size-4 rtl:rotate-180" />
+                      </Button>
+                    </div>}
+                  </div>
+                  {version.edit && <p className="break-words text-sm text-muted-foreground">{version.edit}</p>}
+                  <textarea id={id + "-draft"} dir="auto" readOnly={loading} value={version.text}
+                    className={field + " block min-h-32 h-[28dvh] resize-y"}
+                    onChange={(e) => setVersions(versions.map((v, i) => i === index ? { ...v, text: e.target.value } : v))} />
+                  {text.length > 4000 && <p role="alert" className="text-sm text-destructive">{t("ai_reply.too_long")}</p>}
+                  {version.text !== version.draft && <p className="text-sm text-muted-foreground">{t("ai_reply.manual")}</p>}
+                  {(!version.ok || notes.length > 0) && (
+                    <div className="rounded-md bg-muted px-3 py-2 text-sm" role="status">
+                      <p className={version.ok ? "font-medium" : "font-medium text-destructive"}>
+                        {t(version.ok ? "ai_reply.check" : "ai_reply.failed_title")}
+                      </p>
+                      <ul className="list-disc space-y-1 ps-5">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+                    </div>
+                  )}
                 </div>
               )}
-            </>
-          )}
-        </div>
-      )}
-    </div>
+              <label htmlFor={id + "-edit"} className="mb-2 block text-sm font-semibold">
+                {t(version ? "ai_reply.changes" : "ai_reply.instructions")}
+              </label>
+              <textarea ref={input} id={id + "-edit"} maxLength={800} dir="auto" readOnly={loading}
+                rows={version ? 2 : 4} className={field + " block resize-y"} value={instruction}
+                placeholder={t(version ? "ai_reply.change_example" : "ai_reply.example")}
+                onChange={(e) => setInstruction(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void run();
+                  }
+                }} />
+              <p className="mt-2 text-sm text-muted-foreground">{t("ai_reply.draft_only")}</p>
+              {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+            </div>
+            <footer className="flex flex-wrap justify-end gap-2 border-t border-border p-4 sm:px-6">
+              {!version && <Button type="button" variant="ghost" onClick={close}>{t("ai_reply.close")}</Button>}
+              <Button type="button" variant={version ? "outline" : "default"} disabled={!canRun}
+                onClick={() => void run()} className="gap-2">
+                {loading ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <Sparkles className="size-4" />}
+                <span aria-live="polite">{t(loading ? "ai_reply.loading" : version ? "ai_reply.revise" : "ai_reply.generate")}</span>
+              </Button>
+              {version && <Button type="button" disabled={loading || !text || text.includes("[[") || text.includes("]]")}
+                onClick={() => { close(); onUse(text); }}>
+                {t(version.ok ? "ai_reply.insert" : "ai_reply.use_anyway")}
+              </Button>}
+            </footer>
+          </div>
+        </div>, document.body)}
+    </>
   );
 }

@@ -70,6 +70,22 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('POST /api/ai/draft', () => {
+  it('passes only edit fields and loads the original as the signed-in user', async () => {
+    const edit = { instruction: 'Сократи', previousDraft: 'Hello' };
+    const res = await POST(req({ emailId: 'M1', ...edit, account: 'other', context: {}, send: true }));
+    expect(res.status).toBe(200);
+    expect(agentCalls[0]).toMatchObject({ ...edit, path: '/v1/draft', account: creds!.username, context: { current: { id: 'M1' } } });
+    expect(agentCalls[0]).not.toHaveProperty('send');
+  });
+
+  it('rejects invalid edits before contacting the agent', async () => {
+    for (const edit of [{ instruction: 1 }, { previousDraft: 'x' }, { instruction: ' ' },
+      { instruction: 'x'.repeat(801) }, { instruction: 'edit', previousDraft: 'x'.repeat(4001) }]) {
+      expect((await POST(req({ emailId: 'M1', ...edit }))).status).toBe(400);
+    }
+    expect(agentCalls).toHaveLength(0);
+  });
+
   it('shares the guards of the AI routes', async () => {
     vi.stubEnv('AI_REPLY_ENABLED', '');
     expect((await POST(req({ emailId: 'M1' }))).status).toBe(404);
