@@ -35,6 +35,18 @@ async function click() {
 }
 
 describe('AiReplyButton', () => {
+  it('opens the short guide without requesting or inserting a reply', async () => {
+    const onUse = vi.fn();
+    render(<AiReplyButton emailId="M1" onUse={onUse} />);
+    await openDialog();
+    const guide = screen.getByText('ai_reply.guide');
+    expect(guide.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(guide);
+    expect(screen.getByText('ai_reply.guide_insert')).toBeVisible();
+    expect(calls).toHaveLength(0);
+    expect(onUse).not.toHaveBeenCalled();
+  });
+
   it('opens before generation, uses the edited version, and allows going back', async () => {
     const onUse = vi.fn();
     answers.push({status:200,body:{...OK,todo:['уточните цену']}}, {status:200,body:{...OK,draft:'Short reply'}});

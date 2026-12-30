@@ -4503,6 +4503,10 @@
     "level_warning": "Warnung"
   },
   "ai_reply": {
+    "guide": "So funktioniert MailAI",
+    "guide_create": "Schreibe deine Wünsche auf oder lasse das Feld leer. Wähle „Entwurf erstellen“.",
+    "guide_edit": "Bearbeite den Text selbst oder beschreibe die Änderungen und wähle „Mit KI bearbeiten“. Mit den Pfeilen wechselst du die Version.",
+    "guide_insert": "Prüfe Daten, Preise und Hinweise. Wähle „In Antwort einfügen“ und sende die E-Mail selbst.",
     "instructions": "Wie sollen wir antworten?",
     "example": "Zum Beispiel kurz und freundlich. Nenne zuerst die Verfügbarkeit, dann die Frühstückszeiten.",
     "generate": "Entwurf erstellen",

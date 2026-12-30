@@ -178,6 +178,16 @@ function ReplySession({ emailId, subject, onUse, showLabel = true }: Props) {
                   }
                 }} />
               <p className="mt-2 text-sm text-muted-foreground">{t("ai_reply.draft_only")}</p>
+              <details className="mt-2 text-sm">
+                <summary className="w-fit cursor-pointer rounded font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+                  {t("ai_reply.guide")}
+                </summary>
+                <ol className="mt-2 list-decimal space-y-1.5 ps-5 leading-relaxed">
+                  <li>{t("ai_reply.guide_create")}</li>
+                  <li>{t("ai_reply.guide_edit")}</li>
+                  <li>{t("ai_reply.guide_insert")}</li>
+                </ol>
+              </details>
               {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
             </div>
             <footer className="flex flex-wrap justify-end gap-2 border-t border-border p-4 sm:px-6">

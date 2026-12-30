@@ -4503,6 +4503,10 @@
     "level_warning": "Avertisment"
   },
   "ai_reply": {
+    "guide": "How to use MailAI",
+    "guide_create": "Describe the reply or leave the field blank, then select “Create draft”.",
+    "guide_edit": "Edit the text yourself or describe your changes and select “Revise with AI”. Use the arrows to switch versions.",
+    "guide_insert": "Check dates, prices and notes. Select “Insert into reply”, then send the email yourself.",
     "instructions": "How should we reply?",
     "example": "For example, be warm and concise. Start with availability, then mention breakfast.",
     "generate": "Create draft",
