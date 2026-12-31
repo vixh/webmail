@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState, useRef, useMemo, useCallback, useId } from "react";
 import { useTranslations } from "next-intl";
+import type { BookingChoice } from "@/lib/ai/booking-types";
 import { Sidebar } from "@/components/layout/sidebar";
 import { EmailList } from "@/components/email/email-list";
 import { MvComposeInline, MvComposeWindow } from "@/components/email/mv-compose-window";
@@ -133,6 +134,7 @@ import { prefetchEmailContent, requestEmailContent } from "@/lib/email-prefetch"
 import { createMailboxWithHooks } from "@/lib/plugin-mail-hooks";
 import { emailToReadView } from "@/lib/plugin-projection";
 import { emitThreadExpand } from "@/lib/plugin-thread-expand";
+import { bookingAfterSend } from "@/lib/ai/booking-after-send";
 import { announceSent, cancelAnnouncedSend, releaseAnnouncedSend } from "@/lib/plugin-after-send";
 import { composeOptionsFor, runBeforeCompose, type ComposePrefill, type ComposerOpenMode } from "@/lib/plugin-compose-gate";
 import { formatMailto } from "@/lib/protocol-handlers/mailto";
@@ -222,6 +224,8 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
   const [composerDraftText, setComposerDraftText] = useState("");
   const [pendingDraft, setPendingDraft] = useState<ComposerDraftData | null>(null);
   const [composerSessionId, setComposerSessionId] = useState(0);
+  // Scoped to the original message and this open editor. Never part of a saved draft.
+  const [composerBooking, setComposerBooking] = useState<{ sourceEmailId: string; choice: BookingChoice }>();
   // Fields a plugin filled in through onBeforeCompose for the composer about
   // to open. Dropped once the composer hands its own state back, so a
   // remount restores what the user wrote instead.
@@ -1266,9 +1270,13 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
       initialData: pendingDraft,
       prefill: composerPrefill,
       sourceEmailId: selectedEmail?.id ?? null,
+      booking: effectiveMode === 'reply' && composerBooking?.sourceEmailId === selectedEmail?.id
+        ? composerBooking?.choice
+        : undefined,
       title,
     });
 
+    setComposerBooking(undefined);
     setComposerSessionId((s) => s + 1);
     setShowComposer(false);
     setComposerDraftText("");
@@ -1357,6 +1365,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
     if (suppressOutgoingStash) {
       suppressComposerStateSaveSessionRef.current = composerSessionId;
     }
+    setComposerBooking(undefined);
     setComposerSessionId((id) => id + 1);
     setPendingDraft(mailtoComposerDraft(pending, useSettingsStore.getState().plainTextMode));
     setComposerMode("compose");
@@ -2064,6 +2073,9 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
   // Mountain View keeps its compose window open while other mail is read
   // (#1229), so the open message is no longer the one being replied to.
   const composerSourceEmail = usePinnedPerSession(composerSessionId, selectedEmail);
+  const replyBooking = (pendingDraft?.mode ?? composerMode) === 'reply' && composerBooking?.sourceEmailId === composerSourceEmail?.id
+    ? composerBooking?.choice
+    : undefined;
 
   const handleEmailSend = async (data: {
     to: string[];
@@ -2112,7 +2124,8 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
 
       const result = await sendEmail(sendClient, data.to, data.subject, data.body, data.cc, data.bcc, data.identityId, data.fromEmail, data.draftId, data.fromName, data.htmlBody, data.attachments, data.inReplyTo, data.references, data.delayedUntil, data.envelopeMailFrom, { requestReadReceipt: data.requestReadReceipt, requestDsn: data.requestDsn, requireTls: data.requireTls, priority: data.priority, localAccountId: data.localAccountId });
       submitted = true;
-      announceSent(result, data);
+      announceSent(result, data, bookingAfterSend(replyBooking, originalEmailId, result, data, t));
+      if (replyBooking) setComposerBooking(current => current?.choice === replyBooking ? undefined : current);
       setShowComposer(false);
       // Sending an edited draft destroys it server-side - and every autosave
       // before that already replaced it under a fresh id (createDraft is a
@@ -2273,11 +2286,12 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
   // keyed on composerSessionId, and pendingDraft would otherwise pin the
   // composer to a stale draft from a discarded reply.
   const startFreshComposerSession = useCallback(() => {
+    setComposerBooking(undefined);
     setComposerSessionId(id => id + 1);
     setPendingDraft(null);
   }, []);
 
-  const handleReply = async (draftText?: string, quoteSelection?: ReplyQuoteSelection) => {
+  const handleReply = async (draftText?: string, quoteSelection?: ReplyQuoteSelection, booking?: BookingChoice) => {
     if (selectedEmail) {
       const formerSelected = { ...selectedEmail };
       const enrichedEmail = await emailHooks.onBeforeComposeOpenToReply.transform(selectedEmail);
@@ -2299,6 +2313,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
       startFreshComposerSession();
       setComposerQuoteSelection(quoteSelection ?? null);
       setComposerDraftText(draftText || "");
+      if (booking && selectedEmail) setComposerBooking({ sourceEmailId: selectedEmail.id, choice: booking });
       setComposerMode('reply');
       setShowComposer(true);
       if (isMobile) setActiveView('viewer');
@@ -2357,6 +2372,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
 
     // Increment session ID to force the composer to remount with fresh state,
     // even if it was already open (e.g. right-clicking a draft while composing).
+    setComposerBooking(undefined);
     setComposerSessionId(id => id + 1);
     setPendingDraft({
       to: draft.to?.map(a => a.email).filter(Boolean).join(', ') || '',
@@ -2432,7 +2448,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
             onClick: () => {
               void (async () => {
                 try {
-                  await undoClient.rescheduleEmailSubmission(
+                  const replacement = await undoClient.rescheduleEmailSubmission(
                     pending.submissionId,
                     pending.emailId!,
                     pending.identityId!,
@@ -2441,7 +2457,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
                     pending.submissionAccountId,
                   );
                   clearPendingUndoSend();
-                  releaseAnnouncedSend(pending.submissionId);
+                  releaseAnnouncedSend(pending.submissionId, replacement);
                   if (isScheduledView) await fetchScheduledEmails(client);
                 } catch (error) {
                   console.error('Failed to send now:', error);
@@ -4421,6 +4437,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
     <ErrorBoundary
       fallback={ComposerErrorFallback}
       onReset={() => {
+        setComposerBooking(undefined);
         setShowComposer(false);
         setComposerMode('compose');
         setComposerQuoteHeader(null);
@@ -4463,6 +4480,8 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
         prefill={composerPrefill}
         sessionKey={`inline-${composerSessionId}`}
         sourceEmailId={composerSourceEmail?.id}
+        booking={replyBooking}
+        onCancelBooking={() => setComposerBooking(undefined)}
         onSaveState={(data) => {
           setComposerPrefill(null);
           if (suppressComposerStateSaveSessionRef.current === composerSessionId) {
@@ -4477,6 +4496,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
           setComposerPrefill(null);
         }}
         onScheduledSendCreated={async () => {
+          setComposerBooking(undefined);
           if (client) {
             await refreshScheduledMetadata(client);
             if (isScheduledView) await fetchScheduledEmails(client);
@@ -4486,6 +4506,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
           if (isMobile && !useEmailStore.getState().selectedEmail) setActiveView('list');
         }}
         onClose={() => {
+          setComposerBooking(undefined);
           setShowComposer(false);
           setComposerMode('compose');
           setComposerDraftText("");

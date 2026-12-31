@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo, useId } from 
 import { useMvComposeWindow } from "@/components/email/mv-compose-context";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
 import { useTranslations } from "next-intl";
+import type { BookingChoice } from "@/lib/ai/booking-types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -274,6 +275,8 @@ interface EmailComposerProps {
   sessionKey?: string;
   /** Id of the message being replied to or forwarded, for onComposerOpen. */
   sourceEmailId?: string;
+  booking?: BookingChoice;
+  onCancelBooking?: () => void;
   mode?: 'compose' | 'reply' | 'replyAll' | 'forward';
   /**
    * Email of the mailbox/account the user is viewing when they start a new
@@ -404,6 +407,8 @@ export function EmailComposer({
   prefill,
   sessionKey,
   sourceEmailId,
+  booking,
+  onCancelBooking,
   mode = 'compose',
   composeFromAccountEmail,
   replyTo
@@ -411,6 +416,7 @@ export function EmailComposer({
   const t = useTranslations('email_composer');
   const tCommon = useTranslations('common');
   const tQuote = useTranslations('quote_header');
+  const tAi = useTranslations('ai_reply');
   const tViewer = useTranslations('email_viewer');
   const timeFormat = useSettingsStore((state) => state.timeFormat);
   const plainTextModeDefault = useSettingsStore((state) => state.plainTextMode);
@@ -3182,6 +3188,7 @@ export function EmailComposer({
       const sendHandledByPlugin = pluginOutcome === 'handled';
       if (sendHandledByPlugin) {
         sentRef.current = true;
+        if (mode === 'reply' && booking) toast.warning(tAi('reserve_plugin_skipped'));
         if (finalDraftId) {
           // The draft was created through the identity's owning account
           // (see saveDraft), so clean it up there too - not on the active
@@ -3720,6 +3727,16 @@ export function EmailComposer({
         className={cn("flex-1 min-h-0 flex flex-col", !pinFields && "overflow-y-auto")}
       >
       <div ref={composerFieldsRef} className="shrink-0 space-y-0 border-b">
+          {mode === 'reply' && sourceEmailId && booking && onCancelBooking && (
+            <label className="flex items-start gap-2 border-b border-border/50 bg-muted/40 px-4 py-2 text-sm">
+              <input type="checkbox" className="mt-1 shrink-0 accent-primary" checked disabled={isSending} onChange={onCancelBooking} />
+              <span className="min-w-0 break-words">
+                <span className="font-medium">{tAi('reserve_after_send')}</span>
+                {' · '}{tAi('reserve_room')} {booking.room} · <bdi dir="ltr">{booking.start} – {booking.end}</bdi>
+                {' · '}{tAi('reserve_adults', { count: booking.adults })} · {booking.board} · <bdi>{booking.name}</bdi>
+              </span>
+            </label>
+          )}
           {/* From field */}
           <div className="flex items-center gap-2 px-4 py-2.5 border-b border-border/50">
             <span className="text-sm text-muted-foreground w-12 md:w-16 shrink-0">{t('from')}:</span>

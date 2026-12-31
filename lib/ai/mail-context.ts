@@ -13,6 +13,8 @@ export interface MailItem {
   threadId: string;
   date: string;
   direction: 'in' | 'out';
+  /** Our own identity and a verified Sent folder, not merely a From header. */
+  sentVerified?: boolean;
   from: string;
   to: string[];
   subject: string;

@@ -98,6 +98,7 @@ import {
   Filter,
 } from "@/components/icons";
 import { useTranslations } from "next-intl";
+import type { BookingChoice } from "@/lib/ai/booking-types";
 import { useRouter } from "@/i18n/navigation";
 import type { Attachment as PostalMimeAttachment } from 'postal-mime';
 import { useSettingsStore } from "@/stores/settings-store";
@@ -159,7 +160,7 @@ interface EmailViewerProps {
   /** Captured message routing supplied by the standard mail UI. */
   blobSource?: EmailBlobContext;
   isLoading?: boolean;
-  onReply?: (draftText?: string, quoteSelection?: ReplyQuoteSelection) => void;
+  onReply?: (draftText?: string, quoteSelection?: ReplyQuoteSelection, booking?: BookingChoice) => void;
   onReplyAll?: (draftText?: string, quoteSelection?: ReplyQuoteSelection) => void;
   onForward?: () => void;
   onForwardAsAttachment?: () => void;
@@ -3784,7 +3785,7 @@ export function EmailViewer({
         </Button>
         {aiReplyEnabled && email && (currentMailboxRole === 'sent'
           ? (email.inReplyTo?.length ? <AiReviewButton emailId={email.id} showLabel={showToolbarLabels} /> : null)
-          : onReply && <AiReplyButton key={activeAccountId} emailId={email.id} subject={email.subject} onUse={(draft) => onReply(draft)} showLabel={showToolbarLabels} />)}
+          : onReply && <AiReplyButton key={activeAccountId} emailId={email.id} subject={email.subject} onUse={(draft, booking) => booking ? onReply(draft, undefined, booking) : onReply(draft)} showLabel={showToolbarLabels} />)}
         </>)}
         <PluginSlot name="toolbar-actions" />
         {/* Phones get these in the More panel. */}

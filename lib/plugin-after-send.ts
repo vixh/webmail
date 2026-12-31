@@ -30,7 +30,8 @@ interface AfterSendPayload {
   scheduledFor: string | null;
 }
 
-const held = new Map<string, { timer: ReturnType<typeof setTimeout>; payload: AfterSendPayload }>();
+type OnRelease = (replacement?: SendEmailResult) => void;
+const held = new Map<string, { timer: ReturnType<typeof setTimeout>; payload: AfterSendPayload; onRelease?: OnRelease }>();
 
 function emit(payload: AfterSendPayload): void {
   if (emailHooks.onAfterEmailSend.size === 0) return;
@@ -38,7 +39,7 @@ function emit(payload: AfterSendPayload): void {
 }
 
 /** Report a send the server accepted (see the rules above). */
-export function announceSent(result: SendEmailResult, message: SentMessage): void {
+export function announceSent(result: SendEmailResult, message: SentMessage, onRelease?: OnRelease): void {
   const payload: AfterSendPayload = {
     emailId: result.emailId ?? null,
     submissionId: result.emailSubmissionId ?? null,
@@ -52,17 +53,20 @@ export function announceSent(result: SendEmailResult, message: SentMessage): voi
     emit({ ...payload, scheduledFor: result.sendAt ?? message.delayedUntil });
     return;
   }
+  if (result.filingError || result.rejectedRecipients?.length) onRelease = undefined;
   const submissionId = result.emailSubmissionId;
   if (result.scheduled && submissionId && result.sendAt) {
     const wait = Math.max(0, Date.parse(result.sendAt) - Date.now());
     const timer = setTimeout(() => {
       held.delete(submissionId);
       emit(payload);
+      if (Number.isFinite(wait)) onRelease?.();
     }, Number.isFinite(wait) ? wait : 0);
-    held.set(submissionId, { timer, payload });
+    held.set(submissionId, { timer, payload, onRelease });
     return;
   }
   emit(payload);
+  if (!result.scheduled) onRelease?.();
 }
 
 /** The user undid a held send: it is not reported. */
@@ -74,12 +78,13 @@ export function cancelAnnouncedSend(submissionId: string): void {
 }
 
 /** The user chose "Send now" for a held send: report it now. */
-export function releaseAnnouncedSend(submissionId: string): void {
+export function releaseAnnouncedSend(submissionId: string, replacement?: SendEmailResult): void {
   const entry = held.get(submissionId);
   if (!entry) return;
   clearTimeout(entry.timer);
   held.delete(submissionId);
   emit(entry.payload);
+  entry.onRelease?.(replacement);
 }
 
 /** Drop every held send (tests). */

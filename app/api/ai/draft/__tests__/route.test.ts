@@ -150,3 +150,23 @@ it('returns only projected, checked data and maps errors on the streaming path',
   agentResult = { draft:'unverified', checks:42 };
   expect(JSON.parse(await (await get()).text())).toEqual({error:502});
 });
+
+it('limits writer selection to one engine and only returns public labels', async () => {
+  expect((await POST(req({emailId:'M1',engine:'arbitrary'}))).status).toBe(400);
+  agentResult = {draft:'Hello',writer:'private message',checks:[],ok:true};
+  const res = await POST(req({emailId:'M1',engine:'cloud',use_backup:true}));
+  expect(agentCalls[0]).toMatchObject({engine:'cloud'});
+  expect(agentCalls[0]).not.toHaveProperty('use_backup');
+  expect(await res.json()).not.toHaveProperty('writer');
+});
+
+it('returns a scoped draft report without the raw booking or rejected text', async () => {
+  agentResult = {draft:'Hello',checks:[],ok:true, attempts:[['dispatch','secret'],[]],
+    trace:{kind:'invoice',engine:'cloud',generations:[
+      {writer:'GPT-6.2 Sol',rejected:['dispatch','secret'],text:'secret'}, {writer:'secret',rejected:[]}],
+      reservation:{state:'found',documents:2,guest:'secret'},id:'secret'}};
+  const data = await (await POST(req({emailId:'M1'}))).json();
+  expect(data.trace.generations).toEqual([{writer:'GPT-6.2 Sol',rejected:['dispatch','other'],failed:false}]);
+  expect(data.trace).toMatchObject({kind:'invoice',reservation:{documents:2},rejected:['dispatch','other']});
+  expect(JSON.stringify(data)).not.toContain('secret');
+});

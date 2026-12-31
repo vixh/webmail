@@ -168,3 +168,61 @@ it('shows live milestones and elapsed time, stops on completion and never auto-i
     expect(onUse).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
 });
+
+it('changes engine for one new version without forwarding the previous draft', async () => {
+  const onUse = vi.fn();
+  answers.push({status:200,body:{...OK,writer:'GPT-OSS 20B'}},{status:200,body:{...OK,writer:'GPT-6.3 Astra'}});
+  render(<AiReplyButton emailId="M1" onUse={onUse} />);
+  await openDialog();
+  const select = screen.getByRole('combobox');
+  fireEvent.change(select,{target:{value:'local'}});
+  await act(async () => { fireEvent.click(screen.getByText('ai_reply.generate')); });
+  expect(JSON.parse(String(calls[0].init.body))).toEqual({emailId:'M1',engine:'local'});
+  fireEvent.change(select,{target:{value:'cloud'}});
+  await act(async () => { fireEvent.click(screen.getByText('ai_reply.regenerate')); });
+  expect(JSON.parse(String(calls[1].init.body))).toEqual({emailId:'M1',engine:'cloud'});
+  expect(screen.getByText('GPT-6.3 Astra')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('ai_reply.changes'), {target:{value:'Shorter'}});
+  expect(select).toHaveValue('cloud');
+  expect(select).toBeEnabled();
+  expect(screen.getByText('ai_reply.cloud_edits')).toBeVisible();
+  fireEvent.change(select,{target:{value:'local'}});
+  expect(screen.getByText('ai_reply.local_edits')).toBeVisible();
+  answers.push({status:200,body:OK});
+  await act(async () => { fireEvent.click(screen.getByText('ai_reply.revise')); });
+  expect(JSON.parse(String(calls[2].init.body))).toMatchObject({engine:'local',instruction:'Shorter'});
+  expect(onUse).not.toHaveBeenCalled();
+});
+
+it('sends an explicit cloud choice on guided generation and on a manual revision', async () => {
+  const onUse = vi.fn();
+  answers.push({status:200,body:OK},{status:200,body:{...OK,draft:'Updated',writer:'GPT-6.3 Astra'}});
+  render(<AiReplyButton emailId="M1" onUse={onUse} />);
+  await openDialog();
+  fireEvent.change(screen.getByLabelText('ai_reply.instructions'), {target:{value:'Be warm'}});
+  const select = screen.getByRole('combobox');
+  expect(select).toHaveValue('auto');
+  expect(screen.getByText('ai_reply.local_edits')).toBeVisible();
+  fireEvent.change(select,{target:{value:'cloud'}});
+  await act(async () => { fireEvent.click(screen.getByText('ai_reply.generate')); });
+  expect(JSON.parse(String(calls[0].init.body))).toEqual({emailId:'M1',engine:'cloud',instruction:'Be warm'});
+  fireEvent.change(screen.getByLabelText('ai_reply.draft'),{target:{value:'Edited by hand'}});
+  fireEvent.change(screen.getByLabelText('ai_reply.changes'),{target:{value:'Shorter'}});
+  await act(async () => { fireEvent.click(screen.getByText('ai_reply.revise')); });
+  expect(JSON.parse(String(calls[1].init.body))).toEqual({emailId:'M1',engine:'cloud',instruction:'Shorter',previousDraft:'Edited by hand'});
+  expect(screen.getByText('GPT-6.3 Astra')).toBeVisible();
+  expect(onUse).not.toHaveBeenCalled();
+});
+
+it('keeps the operator report separate from the reply text', async () => {
+  const onUse = vi.fn();
+  answers.push({status:200,body:{...OK,draft:'Hello',trace:{kind:'invoice',language:'cs',engine:'cloud',
+    operator:true,topics:[],rejected:[],reservation:{state:'found',start:'2026-03-01',end:'2026-03-02',documents:2}}}});
+  render(<AiReplyButton emailId="M1" onUse={onUse} />);
+  await click();
+  fireEvent.click(screen.getByText(/ai_reply.kind_invoice/));
+  expect(screen.getByText(/ai_reply.match_found/)).toBeVisible();
+  expect(screen.getByText('ai_reply.operator_sent')).toBeVisible();
+  fireEvent.click(screen.getByText('ai_reply.insert'));
+  expect(onUse).toHaveBeenCalledWith('Hello');
+});

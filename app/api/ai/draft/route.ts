@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { DRAFT_STREAM, type DraftStage } from '@/lib/ai/progress';
+import { bookingOffer, eligible } from '@/lib/ai/booking';
+import { draftTrace, type DraftTrace } from '@/lib/ai/draft-trace';
+import { DRAFT_STREAM, writerLabel, type DraftStage } from '@/lib/ai/progress';
 import { logger } from '@/lib/logger';
 import { AgentError, askAgent, loadAgentConfig } from '@/lib/ai/agent';
 import { loadMailContext, MailNotFoundError } from '@/lib/ai/jmap-context';
@@ -39,7 +41,8 @@ function readChecks(v: unknown): Check[] | null {
 export async function POST(request: NextRequest) {
   const input = await readAiRequest(request, 12_288);
   if (input instanceof NextResponse) return input;
-  const { creds, emailId, body: { instruction, previousDraft } } = input;
+  const { creds, emailId, body: { instruction, previousDraft, engine } } = input;
+  if (engine !== undefined && engine !== 'local' && engine !== 'cloud') return aiFail(400, 'Invalid engine');
   if (instruction !== undefined && (typeof instruction !== 'string' || !instruction.trim() || instruction.length > 800)) {
     return aiFail(400, 'Invalid instruction');
   }
@@ -60,12 +63,12 @@ export async function POST(request: NextRequest) {
     return aiFail(502, 'Could not load the mail');
   }
 
-  const generate = async (progress?: (stage: DraftStage) => void) => {
+  const generate = async (progress?: (stage: DraftStage, writer?: string, trace?: DraftTrace) => void) => {
     let data: Record<string, unknown>;
     try {
       // The account scopes what the agent stores, so a later review can only
       // match drafts made for this mailbox.
-      data = await askAgent(agent, '/v1/draft', { context, account: creds.username, instruction, previousDraft }, { progress });
+      data = await askAgent(agent, '/v1/draft', { context, account: creds.username, instruction, previousDraft, engine }, { progress });
     } catch (error) {
       const timeout = error instanceof AgentError && error.timeout;
       logger.warn('AI draft: agent failed', { error: error instanceof Error ? error.message : 'unknown' });
@@ -79,16 +82,24 @@ export async function POST(request: NextRequest) {
     }
     const plan = isObj(data.plan) ? data.plan : {};
     const facts = isObj(data.facts) ? data.facts : {};
+    const trace = draftTrace(data.trace, data.attempts);
+    const ok = data.ok === true && !checks.some((c) => c.level === 'fail');
+    const req = isObj(facts.req) ? facts.req : null;
     return NextResponse.json({
+      booking: ok && eligible(creds)
+        ? bookingOffer(agent.key, creds.username, context, trace, data.bookingRooms, req?.breakfast)
+        : undefined,
       draft: data.draft,
+      trace,
+      writer: writerLabel(data.writer),
       // A failed check always wins over what the agent says about itself.
-      ok: data.ok === true && !checks.some((c) => c.level === 'fail'),
+      ok,
       checks,
       status: typeof plan.status === 'string' ? plan.status : 'none',
       ask: strings(plan.ask),
       todo: strings(plan.todo),
       lang: typeof facts.lang === 'string' ? facts.lang : null,
-      req: isObj(facts.req) ? facts.req : null,
+      req,
       avail: isObj(facts.avail) ? facts.avail : null,
       warn: strings(facts.warn),
       context: { guest: context.guest, thread: context.thread.length, history: context.history.length, dropped: context.dropped },
@@ -107,7 +118,12 @@ export async function POST(request: NextRequest) {
         if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
       }
       try {
-        const response = await generate(stage => send({ stage }));
+        const supportsTrace = request.headers.get('x-mailai-trace') === '1';
+        const response = await generate((stage, writer, trace) => {
+          // Existing tabs reject milestones that didn't exist at page load.
+          if (!supportsTrace && (stage === 'reservation' || stage === 'reuse')) return;
+          send({ stage, writer: writerLabel(writer), trace: supportsTrace ? draftTrace(trace) : undefined });
+        });
         send(response.ok ? { result: await response.json() } : { error: response.status });
       } catch {
         send({ error: 502 });

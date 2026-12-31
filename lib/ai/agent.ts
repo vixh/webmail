@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import type { DraftTrace } from './draft-trace';
 import { readDraftResponse, type DraftStage } from './progress';
 import { readFileSync } from 'node:fs';
 
@@ -51,7 +52,7 @@ export async function askAgent(
     now?: () => number;
     nonce?: () => string;
     timeoutMs?: number;
-    progress?: (stage: DraftStage) => void;
+    progress?: (stage: DraftStage, writer?: string, trace?: DraftTrace) => void;
   } = {},
 ): Promise<Record<string, unknown>> {
   const progress = path === '/v1/draft' ? opts.progress : undefined;

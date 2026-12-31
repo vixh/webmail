@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import { useTranslations } from "next-intl";
+import type { BookingChoice } from "@/lib/ai/booking-types";
 import { EmailViewer } from "@/components/email/email-viewer";
 import { ErrorBoundary, EmailViewerErrorFallback } from "@/components/error";
 import { useAuthStore } from "@/stores/auth-store";
@@ -164,13 +165,14 @@ export function ProEmailView({ emailId, client: clientOverride, accountId, onLoa
     return mb?.role;
   }, [email, mailboxes]);
 
-  const handleReply = useCallback((draftText?: string, quoteSelection?: ReplyQuoteSelection) => {
+  const handleReply = useCallback((draftText?: string, quoteSelection?: ReplyQuoteSelection, booking?: BookingChoice) => {
     if (!email) return;
     openComposeTab({
       mode: 'reply',
       replyTo: buildReplyContext(email, quoteSelection),
       sourceEmailId: email.id,
       initialDraftText: draftText,
+      booking,
       title: buildReplySubject(email.subject || t('email_composer.new_message'), t('email_composer.prefix.reply')),
     }, { source: email, body: draftText ?? '' });
   }, [email, openComposeTab, t]);

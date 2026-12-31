@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import type { BookingChoice } from '@/lib/ai/booking-types';
 import type { ComposerDraftData } from '@/components/email/email-composer';
 import type { ComposePrefill } from '@/lib/plugin-compose-gate';
 import type { SearchScope } from '@/lib/global-search/query-parser';
@@ -60,6 +61,8 @@ export interface ProComposeTabData {
   /** Fields a plugin filled in through onBeforeCompose; dropped on the first state save. */
   prefill?: ComposePrefill | null;
   sourceEmailId?: string | null;
+  /** In-memory only. Compose tabs are excluded from persisted state. */
+  booking?: BookingChoice;
   title: string;
 }
 
@@ -193,6 +196,7 @@ interface ProTabState extends ProTabCoreState {
   collapseSplit: () => void;
 
   updateTabTitle: (id: string, title: string) => void;
+  clearComposeBooking: (id: string) => void;
   updateComposeDraft: (id: string, draft: ComposerDraftData) => void;
 }
 
@@ -660,6 +664,15 @@ export const useProTabStore = create<ProTabState>()(
         updateTabTitle: (id, title) => {
           set({
             tabs: get().tabs.map((tab) => (tab.id === id ? { ...tab, title } : tab)),
+          });
+        },
+
+        clearComposeBooking: (id) => {
+          set({
+            tabs: get().tabs.map((tab) => {
+              if (tab.id !== id || tab.kind !== 'compose' || !tab.composeData?.booking) return tab;
+              return { ...tab, composeData: { ...tab.composeData, booking: undefined } };
+            }),
           });
         },
 

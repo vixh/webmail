@@ -45,6 +45,8 @@ describe('loadMailContext', () => {
     const { call, requests } = fake();
     const ctx = await loadMailContext({ accountId: 'A', call }, 'cur');
     expect(ctx.current.id).toBe('cur');
+    expect(ctx.thread[0].sentVerified).toBe(true);
+    expect(ctx.current.sentVerified).toBeUndefined();
     expect(ctx.thread.map((m) => [m.id, m.direction])).toEqual([['r1', 'out']]);
     expect(ctx.history.map((m) => m.id)).toEqual(['h1']);
 
@@ -52,6 +54,15 @@ describe('loadMailContext', () => {
     expect(query.accountId).toBe('A');
     expect(query.filter).toEqual({ operator: 'OR', conditions: [{ from: 'jana@example.cz' }, { to: 'jana@example.cz' }] });
     expect(query.limit).toBeLessThanOrEqual(30);
+  });
+
+  it('never promotes an inbox copy with our From address to a trusted offer', async () => {
+    const { call } = fake();
+    const ctx = await loadMailContext({accountId:'A',call: async calls => (await call(calls)).map(row => {
+      if (row[0] !== 'Email/get' || row[2] !== 'b') return row;
+      return ['Email/get', {list:[{...emails.r1, mailboxIds:{inbox:true}}]}, 'b'];
+    })}, 'cur');
+    expect(ctx.thread[0].sentVerified).toBeUndefined();
   });
 
   it('asks only for read methods', async () => {

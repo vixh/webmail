@@ -100,3 +100,23 @@ describe('draft progress', () => {
     }
   });
 });
+
+it('allows model labels in progress without forwarding arbitrary metadata', async () => {
+  const { readDraftResponse, DRAFT_STREAM } = await import('../progress');
+  const progress = vi.fn();
+  const res = new Response('{"stage":"write","writer":"GPT-6.3 Astra"}\n{"stage":"check","writer":"guest text"}\n{"result":{}}\n',{headers:{'Content-Type':DRAFT_STREAM}});
+  await readDraftResponse(res,progress);
+  expect(progress.mock.calls).toEqual([['write','GPT-6.3 Astra'],['check']]);
+});
+
+it('only exposes verified status fields at the progress boundary', async () => {
+  const { readDraftResponse, DRAFT_STREAM } = await import('../progress');
+  const progress = vi.fn();
+  const trace = { kind:'invoice', operator:true, reservation:{state:'found',start:'2026-03-01', documents:2,
+    name:'secret', id:'secret'}, topics:['secret'], extra:'secret' };
+  const res = new Response(JSON.stringify({stage:'reservation',trace})+'\n{"result":{}}\n',
+    {headers:{'content-type':DRAFT_STREAM}});
+  await readDraftResponse(res,progress);
+  expect(progress.mock.calls[0][2]).toMatchObject({kind:'invoice',reservation:{state:'found',documents:2}});
+  expect(JSON.stringify(progress.mock.calls)).not.toContain('secret');
+});

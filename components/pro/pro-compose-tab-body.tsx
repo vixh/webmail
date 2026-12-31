@@ -12,6 +12,7 @@ import { toast } from "@/stores/toast-store";
 import { useProTabStore, registerProTabCloseInterceptor, type ProComposeTabData } from "@/stores/pro-tab-store";
 import { debug } from "@/lib/debug";
 import { threadKeyFor } from "@/lib/thread-utils";
+import { bookingAfterSend } from "@/lib/ai/booking-after-send";
 import { announceSent } from "@/lib/plugin-after-send";
 
 interface ProComposeTabBodyProps {
@@ -36,6 +37,9 @@ export function ProComposeTabBody({ tabId, data }: ProComposeTabBodyProps) {
   const closeTab = useProTabStore((s) => s.closeTab);
   const updateTabTitle = useProTabStore((s) => s.updateTabTitle);
   const updateComposeDraft = useProTabStore((s) => s.updateComposeDraft);
+  const booking = data.mode === 'reply' && (data.initialData?.mode ?? data.mode) === 'reply' && data.sourceEmailId
+    ? data.booking
+    : undefined;
 
   // Keep stable references for the callbacks below so the composer's
   // `key={sessionId}` doesn't churn.
@@ -90,7 +94,8 @@ export function ProComposeTabBody({ tabId, data }: ProComposeTabBodyProps) {
         { localAccountId: sendData.localAccountId },
       );
       submitted = true;
-      announceSent(result, sendData);
+      announceSent(result, sendData, bookingAfterSend(booking, data.sourceEmailId ?? undefined, result, sendData, t));
+      if (booking) useProTabStore.getState().clearComposeBooking(tabIdRef.current);
 
       if (result.scheduled) {
         await handleScheduledSendCreated();
@@ -140,7 +145,7 @@ export function ProComposeTabBody({ tabId, data }: ProComposeTabBodyProps) {
       if (!submitted) throw error;
       toast.error(t('notifications.error_sending'));
     }
-  }, [client, sendEmail, closeTab, data.sourceEmailId, data.mode, t, handleScheduledSendCreated, refreshCurrentMailbox]);
+  }, [client, sendEmail, closeTab, data.sourceEmailId, data.mode, booking, t, handleScheduledSendCreated, refreshCurrentMailbox]);
 
   const handleClose = useCallback(() => {
     closeTab(tabIdRef.current);
@@ -222,6 +227,8 @@ export function ProComposeTabBody({ tabId, data }: ProComposeTabBodyProps) {
           prefill={data.prefill}
           sessionKey={`pro-${tabId}-${data.sessionId}`}
           sourceEmailId={data.sourceEmailId ?? undefined}
+          booking={booking}
+          onCancelBooking={() => useProTabStore.getState().clearComposeBooking(tabId)}
           composeFromAccountEmail={composeFromAccountEmail}
           onSend={handleSend}
           onScheduledSendCreated={handleScheduledSendCreated}

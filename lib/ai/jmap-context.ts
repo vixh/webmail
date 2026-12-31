@@ -55,7 +55,9 @@ export async function loadMailContext(
   }
   if (jmap.username?.includes('@')) own.add(jmap.username.trim().toLowerCase());
 
-  const skip = new Set(result<{ list: Array<{ id: string; role?: string | null }> }>(first, 'm').list
+  const folders = result<{ list: Array<{ id: string; role?: string | null }> }>(first, 'm').list;
+  const sentFolders = folders.filter(m => m.role === 'sent');
+  const skip = new Set(folders
     .filter((m) => m.role && SKIP_ROLES.has(m.role)).map((m) => m.id));
   const keep = (e: Email) => !Object.keys(e.mailboxIds ?? {}).some((id) => skip.has(id));
 
@@ -79,11 +81,17 @@ export async function loadMailContext(
     : [];
   const inThread = new Set(threadIds);
 
-  return buildMailContext({
+  const context = buildMailContext({
     email,
     thread: bodies.filter((e) => inThread.has(e.id)),
     history: bodies.filter((e) => !inThread.has(e.id)),
     own,
     limits,
   });
+  const sentIds = new Set(bodies.filter(e => sentFolders.some(m => e.mailboxIds?.[m.id] === true))
+    .map(e => e.id));
+  for (const message of context.thread) {
+    if (message.direction === 'out' && sentIds.has(message.id)) message.sentVerified = true;
+  }
+  return context;
 }
